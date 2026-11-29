@@ -328,3 +328,14 @@ def test_bit_slices_hash_same_with_adversarial_bit_ids():
         "the canonical leaf ordering must use (base_name, vector_index), "
         "not bit_id"
     )
+
+def test_unroll_net_side_always_includes_output_pin():
+    """Q and QN from a multi-output cell must hash differently regardless
+    of include_pins. Same invariant as shape.py's net-side pin fix."""
+    m = make_module(
+        Gate("ff", "$_DFF_PN0_", {"D": [2], "C": [3]}, {"Q": [4], "QN": [5]}),
+    )
+    G = build_graph(m)
+    h_q = compute_all_shape_hashes_unrolled(G, k=1, include_pins=False)[net_node(4)]
+    h_qn = compute_all_shape_hashes_unrolled(G, k=1, include_pins=False)[net_node(5)]
+    assert h_q != h_qn
