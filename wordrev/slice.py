@@ -1,4 +1,3 @@
-# wordrev/slice.py
 """
 Bitslice extraction: cut enumeration, slice simulation, functional signatures.
 
@@ -15,31 +14,30 @@ Supported cell types are the Yosys gate primitives emitted by `techmap`:
 
 Design notes:
 
-  - Cycle detection is path-based: a net may be re-entered from sibling
+- Cycle detection is path-based: a net may be re-entered from sibling
     branches (diamonds), but a back-edge along the current path raises
     ValueError. A cyclic netlist cannot be sliced combinationally.
 
-  - Re-convergent fanout (a net whose inputs are also present in the cut)
+- Re-convergent fanout (a net whose inputs are also present in the cut)
     would produce semantically over-specified signatures. `_is_minimal_cut`
     rejects those cuts during enumeration. `slice_signature` assumes the
     cut is minimal; callers that construct cuts manually are responsible
     for this precondition.
 
-  - Sort order of cut members uses `_net_sort_key`, which sorts integer
+- Sort order of cut members uses `_net_sort_key`, which sorts integer
     bit IDs numerically. This keeps exploration reproducible across Yosys
     runs that assign different bit IDs to structurally isomorphic cones.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import itertools
-from typing import Any
+from typing import Callable, Iterator
 
 import networkx as nx
 
-from .graph import Node
+from .graph import Node, in_edges, is_gate, is_net
 from .library import Component
-
-from dataclasses import dataclass
 
 
 # -----------------------------------------------------------------------------
@@ -65,7 +63,7 @@ def _net_sort_key(node: Node) -> tuple:
 # Gate function table
 # -----------------------------------------------------------------------------
 
-_GATE_FUNCS: dict[str, Any] = {
+_GATE_FUNCS: dict[str, Callable[[dict[str, int]], int]] = {
     "$_AND_":    lambda v: v["A"] & v["B"],
     "$_NAND_":   lambda v: 1 - (v["A"] & v["B"]),
     "$_OR_":     lambda v: v["A"] | v["B"],
@@ -86,6 +84,7 @@ def _apply_cell(cell_type: str, inputs: dict[str, int]) -> int:
     if fn is None:
         raise ValueError(f"unsupported cell type: {cell_type}")
     return fn(inputs)
+
 
 # -----------------------------------------------------------------------------
 # Slice
@@ -125,6 +124,34 @@ class Slice:
     alignment: dict[str, tuple[Node, ...]] | None = None
 
 
+def _iter_net_slices(
+    G: nx.MultiDiGraph,
+    net: Node,
+    *,
+    max_cut_size: int = 6,
+    max_cut_depth: int = 4,
+    max_canonical_n: int = 5,
+) -> Iterator[Slice]:
+    """Yield valid simulated `Slice` objects across minimal cuts of `net`."""
+    for cut in enumerate_cuts(
+        G, net, max_size=max_cut_size, max_depth=max_cut_depth
+    ):
+        try:
+            tt, variables = simulate_slice(G, net, cut)
+        except ValueError:
+            # Unsupported cell or combinational cycle; skip this cut cleanly.
+            continue
+        n = len(variables)
+        canon_tt = canonical_truth_table(tt, n, max_n=max_canonical_n)
+        yield Slice(
+            output_net=net,
+            cut=cut,
+            ordered_inputs=tuple(variables),
+            truth_table=tt,
+            signature=(n, canon_tt),
+        )
+
+
 def enumerate_slices(
     G: nx.MultiDiGraph,
     *,
@@ -145,31 +172,20 @@ def enumerate_slices(
     callers that need ordered inputs (aggregation, per-slice matching)
     use this.
     """
-    result: dict[Node, list[Slice]] = {}
-    for node in G.nodes:
-        if node[0] != "net":
-            continue
-        slices: list[Slice] = []
-        for cut in enumerate_cuts(
-            G, node, max_size=max_cut_size, max_depth=max_cut_depth
-        ):
-            try:
-                tt, variables = simulate_slice(G, node, cut)
-            except ValueError:
-                # Unsupported cell or combinational cycle — same policy
-                # as compute_functional_signatures.
-                continue
-            n = len(variables)
-            canon_tt = canonical_truth_table(tt, n, max_n=max_canonical_n)
-            slices.append(Slice(
-                output_net=node,
-                cut=cut,
-                ordered_inputs=tuple(variables),
-                truth_table=tt,
-                signature=(n, canon_tt),
-            ))
-        result[node] = slices
-    return result
+    return {
+        node: list(
+            _iter_net_slices(
+                G,
+                node,
+                max_cut_size=max_cut_size,
+                max_cut_depth=max_cut_depth,
+                max_canonical_n=max_canonical_n,
+            )
+        )
+        for node in G.nodes
+        if is_net(node)
+    }
+
 
 # -----------------------------------------------------------------------------
 # Graph helpers (netlist-level)
@@ -177,12 +193,9 @@ def enumerate_slices(
 
 def _driver_gate(G: nx.MultiDiGraph, net: Node) -> Node | None:
     """The gate that drives `net` (via output or inout pin), or None."""
-    for pred in G.predecessors(net):
-        if pred[0] != "gate":
-            continue
-        for attrs in G[pred][net].values():
-            if attrs["role"] in ("output", "inout"):
-                return pred
+    for pred, _ in in_edges(G, net, roles=("output", "inout")):
+        if is_gate(pred):
+            return pred
     return None
 
 
@@ -191,14 +204,11 @@ def _driver_inputs(G: nx.MultiDiGraph, net: Node) -> frozenset[Node]:
     gate = _driver_gate(G, net)
     if gate is None:
         return frozenset()
-    inputs: set[Node] = set()
-    for pred in G.predecessors(gate):
-        if pred[0] != "net":
-            continue
-        for attrs in G[pred][gate].values():
-            if attrs["role"] == "input":
-                inputs.add(pred)
-    return frozenset(inputs)
+    return frozenset(
+        pred
+        for pred, _ in in_edges(G, gate, roles=("input",))
+        if is_net(pred)
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -241,13 +251,11 @@ def _evaluate_net(
     if gate is None:
         raise ValueError(f"net {net!r} has no driver and is not in cut")
 
-    input_vals: dict[str, int] = {}
-    for pred in G.predecessors(gate):
-        if pred[0] != "net":
-            continue
-        for attrs in G[pred][gate].values():
-            if attrs["role"] == "input":
-                input_vals[attrs["pin"]] = _evaluate_net(G, pred, values, visited)
+    input_vals: dict[str, int] = {
+        attrs["pin"]: _evaluate_net(G, pred, values, visited)
+        for pred, attrs in in_edges(G, gate, roles=("input",))
+        if is_net(pred)
+    }
 
     visited.remove(net)
     return _apply_cell(G.nodes[gate]["cell_type"], input_vals)
@@ -341,7 +349,7 @@ def enumerate_cuts(
     *,
     max_size: int = 6,
     max_depth: int = 4,
-):
+) -> Iterator[frozenset[Node]]:
     """Yield valid minimal cuts for `net`, from trivial to expanded.
 
     The first yielded cut is the trivial cut (immediate driver inputs).
@@ -428,19 +436,17 @@ def compute_functional_signatures(
     Callers should interpret empty as "no combinational signature available,"
     which is the correct semantics for a sequential or boundary net.
     """
-    result: dict[Node, frozenset[tuple[int, int]]] = {}
-    for node in G.nodes:
-        if node[0] != "net":
-            continue
-        sigs: set[tuple[int, int]] = set()
-        for cut in enumerate_cuts(
-            G, node, max_size=max_cut_size, max_depth=max_cut_depth
-        ):
-            try:
-                sig = slice_signature(G, node, cut, max_canonical_n=max_canonical_n)
-            except ValueError:
-                # Unsupported cell or cycle detected; skip this cut cleanly.
-                continue
-            sigs.add(sig)
-        result[node] = frozenset(sigs)
-    return result
+    return {
+        node: frozenset(
+            s.signature
+            for s in _iter_net_slices(
+                G,
+                node,
+                max_cut_size=max_cut_size,
+                max_cut_depth=max_cut_depth,
+                max_canonical_n=max_canonical_n,
+            )
+        )
+        for node in G.nodes
+        if is_net(node)
+    }
