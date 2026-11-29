@@ -22,18 +22,16 @@ Coverage:
 
 from wordrev.aggregate import (
     Word,
-    _bit_sort_key,
     _carry_chain_order,
     _cluster_candidates,
     _cone_sizes,
-    _net_sort_key,
     _structural_order,
     aggregate_words,
     order_bits,
     propagate_words,
     resolve_overlaps,
 )
-from wordrev.graph import build_graph, net_node
+from wordrev.graph import build_graph, net_node, net_sort_key, bit_sort_key
 from wordrev.models import Gate, Module
 from wordrev.shape import compute_all_shape_hashes
 from wordrev.slice import compute_functional_signatures
@@ -105,7 +103,7 @@ def test_word_defaults():
 
 def test_net_sort_key_integer_order():
     nodes = [net_node(10), net_node(2), net_node(1)]
-    assert sorted(nodes, key=_net_sort_key) == [
+    assert sorted(nodes, key=net_sort_key) == [
         net_node(1), net_node(2), net_node(10),
     ]
 
@@ -113,7 +111,7 @@ def test_net_sort_key_integer_order():
 def test_net_sort_key_mixed_types():
     """String IDs sort after all integers, lexicographically."""
     nodes = [net_node("x"), net_node(5), net_node("a")]
-    assert sorted(nodes, key=_net_sort_key) == [
+    assert sorted(nodes, key=net_sort_key) == [
         net_node(5), net_node("a"), net_node("x"),
     ]
 
@@ -128,8 +126,8 @@ def test_bit_sort_key_falls_back_without_vector_fields():
     m = make_module(nets=[1, 2, 10])
     G = build_graph(m)
     # No vector fields set on any Net
-    assert _bit_sort_key(net_node(2), G) == (1, "", _net_sort_key(net_node(2)))
-    assert _bit_sort_key(net_node(10), G) == (1, "", _net_sort_key(net_node(10)))
+    assert bit_sort_key(G, net_node(2)) == (1, "", net_sort_key(net_node(2)))
+    assert bit_sort_key(G, net_node(10)) == (1, "", net_sort_key(net_node(10)))
 
 
 def test_bit_sort_key_orders_by_vector_index():
@@ -140,7 +138,7 @@ def test_bit_sort_key_orders_by_vector_index():
     _set_vector(m.nets[2], "a", 0)
     G = build_graph(m)
     # a[0] (net 2) sorts before a[3] (net 1), even though net 1 < net 2.
-    assert _bit_sort_key(net_node(2), G) < _bit_sort_key(net_node(1), G)
+    assert bit_sort_key(G, net_node(2)) < bit_sort_key(G, net_node(1))
 
 
 def test_bit_sort_key_groups_by_base_name():
@@ -153,7 +151,7 @@ def test_bit_sort_key_groups_by_base_name():
     G = build_graph(m)
     ordered = sorted(
         [net_node(1), net_node(2), net_node(3), net_node(4)],
-        key=lambda n: _bit_sort_key(n, G),
+        key=lambda n: bit_sort_key(G, n),
     )
     # Bus `a` first (index 0 then 1), then bus `b` (0 then 1).
     assert ordered == [net_node(3), net_node(1), net_node(2), net_node(4)]

@@ -45,8 +45,8 @@ from typing import Callable, Iterator
 
 import networkx as nx
 
-from .aggregate import Word, _bit_sort_key
-from .graph import Node, in_edges, is_net
+from .aggregate import Word
+from .graph import Node, in_edges, is_net, bit_sort_key
 from .library import Component, candidates_for_width
 from .slice import Slice, _driver_gate, _evaluate_net
 
@@ -134,7 +134,7 @@ def _find_fragment(
             constants[net] = int(data["constant_value"])
         else:
             free_vars.append(net)
-    free_vars.sort(key=lambda n: _bit_sort_key(n, G))
+    free_vars.sort(key=lambda n: bit_sort_key(G, n))
 
     return _Fragment(
         free_vars=free_vars,
@@ -159,7 +159,7 @@ def _group_free_vars(
 
     out: list[tuple[str, list[Node]]] = []
     for name in sorted(groups):
-        bits = sorted(groups[name], key=lambda n: _bit_sort_key(n, G))
+        bits = sorted(groups[name], key=lambda n: bit_sort_key(G, n))
         out.append((name, bits))
     return out
 

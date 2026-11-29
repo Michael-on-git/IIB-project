@@ -36,27 +36,8 @@ from typing import Callable, Iterator
 
 import networkx as nx
 
-from .graph import Node, in_edges, is_gate, is_net
+from .graph import Node, in_edges, is_gate, is_net, net_sort_key
 from .library import Component
-
-
-# -----------------------------------------------------------------------------
-# Node sorting
-# -----------------------------------------------------------------------------
-
-def _net_sort_key(node: Node) -> tuple:
-    """Stable, semantically meaningful sort key for net/gate nodes.
-
-    Integer bit IDs sort numerically (2 before 10). String bit IDs sort
-    lexicographically after all integers. The specific order is not
-    important for correctness — what matters is that it is *independent
-    of bit-ID assignment*, so two structurally isomorphic cones enumerate
-    the same cut set regardless of which integers Yosys happened to pick.
-    """
-    kind, bit_id = node
-    if isinstance(bit_id, int) and not isinstance(bit_id, bool):
-        return (kind, 0, bit_id)
-    return (kind, 1, str(bit_id))
 
 
 # -----------------------------------------------------------------------------
@@ -284,7 +265,7 @@ def simulate_slice(
     """
     constants: dict[Node, int] = {}
     variables: list[Node] = []
-    for member in sorted(cut, key=_net_sort_key):
+    for member in sorted(cut, key=net_sort_key):
         data = G.nodes[member]
         if data.get("is_constant"):
             constants[member] = int(data["constant_value"])
@@ -377,7 +358,7 @@ def enumerate_cuts(
         if depth >= max_depth:
             continue
 
-        for member in sorted(cut, key=_net_sort_key):
+        for member in sorted(cut, key=net_sort_key):
             if G.nodes[member].get("is_constant"):
                 continue
             expanded_members = _driver_inputs(G, member)

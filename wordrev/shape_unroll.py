@@ -36,7 +36,7 @@ import hashlib
 
 import networkx as nx
 
-from .graph import Node, in_edges, is_gate, is_net
+from .graph import Node, in_edges, is_gate, is_net, bit_sort_key
 
 DIGEST_SIZE = 8
 NET_LABEL = "net"
@@ -69,32 +69,6 @@ def _node_kind(G: nx.MultiDiGraph, node: Node) -> str:
     if is_gate(node):
         return f"{GATE_PREFIX}{data.get('cell_type')}"
     return NET_LABEL
-
-
-def _canonical_net_key(G: nx.MultiDiGraph, node: Node) -> tuple:
-    """Stable sort key for canonical leaf ID assignment.
-
-    Preference:
-    1. (base_name, vector_index) for named vector bits
-    2. (kind, 0, bit_id) for named-but-not-vector nets
-    3. (kind, 1, str(bit_id)) for string bit IDs
-
-    Using base_name + vector_index means two bit slices (a[0],b[0])
-    and (a[1],b[1]) have the same relative sort order *within their
-    cone*, regardless of which bit IDs Yosys happened to assign. This
-    is what makes the canonical leaf ID scheme robust to bit-ID
-    assignment — otherwise the test happens to pass only when bit IDs
-    are monotonically assigned per slice.
-    """
-    data = G.nodes[node]
-    base = data.get("base_name")
-    idx = data.get("vector_index")
-    if base is not None and idx is not None:
-        return (0, base, idx)
-    kind, bit_id = node
-    if isinstance(bit_id, int) and not isinstance(bit_id, bool):
-        return (1, kind, 0, bit_id)
-    return (2, kind, 1, str(bit_id))
 
 
 def _has_driver(G: nx.MultiDiGraph, net: Node) -> bool:
@@ -138,7 +112,7 @@ def _cone_hash(
     leaf_ids = {
         leaf: i
         for i, leaf in enumerate(
-            sorted(leaves, key=lambda n: _canonical_net_key(G, n))
+            sorted(leaves, key=lambda n:bit_sort_key(G, n))
         )
     }
 

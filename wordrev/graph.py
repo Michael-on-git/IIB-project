@@ -48,6 +48,8 @@ __all__ = [
     "edge_data",
     "in_edges",
     "node_label",
+    "net_sort_key",
+    "bit_sort_key",
 ]
 
 
@@ -75,7 +77,35 @@ def is_gate(node: Node) -> bool:
     """True if `node` is a gate node key."""
     return node[0] == "gate"
 
+def net_sort_key(node: Node) -> tuple:
+    """Stable sort key from the node's bit ID alone.
 
+    Integer IDs sort numerically (2 before 10). String IDs sort
+    lexicographically after all integers. Independent of bit-ID
+    assignment, so two isomorphic cones produce the same relative order.
+    This is the fallback when no vector index is available.
+    """
+    kind, bit_id = node
+    if isinstance(bit_id, int) and not isinstance(bit_id, bool):
+        return (kind, 0, bit_id)
+    return (kind, 1, str(bit_id))
+
+
+def bit_sort_key(G: nx.MultiDiGraph, node: Node) -> tuple:
+    """Semantic LSB→MSB sort key.
+
+    Priority:
+    1. base_name + vector_index — groups bits of the same bus and
+       orders them by declared index (the only signal available when
+       no carry chain exists, e.g. data_in[7:0] from a port).
+    2. bit_id — fallback for nets with no vector metadata.
+    """
+    data = G.nodes.get(node, {})
+    base = data.get("base_name")
+    idx = data.get("vector_index")
+    if base is not None and idx is not None:
+        return (0, base, idx)
+    return (1, "", net_sort_key(node))
 # -----------------------------------------------------------------------------
 # Graph builder
 # -----------------------------------------------------------------------------

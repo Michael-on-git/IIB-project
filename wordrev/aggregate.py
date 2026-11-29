@@ -40,7 +40,7 @@ from typing import Iterable
 
 import networkx as nx
 
-from .graph import Node, edge_data, is_gate, is_net
+from .graph import Node, edge_data, is_gate, is_net, net_sort_key, bit_sort_key
 from .shape import compute_all_shape_hashes
 from .slice import compute_functional_signatures
 
@@ -51,46 +51,6 @@ log = logging.getLogger(__name__)
 # a monotone discriminator, so capping at a few hundred nodes is sufficient
 # and keeps the total cost linear in cluster size.
 _CONE_SIZE_CAP = 500
-
-
-# -----------------------------------------------------------------------------
-# Sorting keys
-# -----------------------------------------------------------------------------
-
-def _net_sort_key(node: Node) -> tuple:
-    """Stable sort key from the node's bit ID alone.
-
-    Integer IDs sort numerically (2 before 10). String IDs sort
-    lexicographically after all integers. Independent of bit-ID
-    assignment, so two isomorphic cones produce the same relative order
-    regardless of Yosys internals. This is the fallback when no vector
-    index is available.
-    """
-    kind, bit_id = node
-    if isinstance(bit_id, int) and not isinstance(bit_id, bool):
-        return (kind, 0, bit_id)
-    return (kind, 1, str(bit_id))
-
-
-def _bit_sort_key(node: Node, G: nx.MultiDiGraph) -> tuple:
-    """Semantic LSB→MSB sort key.
-
-    Priority:
-    1. base_name + vector_index — groups bits of the same bus and
-       orders them by declared index (the only signal available when
-       no carry chain exists, e.g. data_in[7:0] from a port).
-    2. bit_id — fallback for nets with no vector metadata.
-
-    Depends on the parser populating Net.base_name and Net.vector_index
-    and the graph builder copying them onto the node. If they are absent,
-    the fallback preserves determinism but loses semantic ordering.
-    """
-    data = G.nodes.get(node, {})
-    base = data.get("base_name")
-    idx = data.get("vector_index")
-    if base is not None and idx is not None:
-        return (0, base, idx)
-    return (1, "", _net_sort_key(node))
 
 
 # -----------------------------------------------------------------------------
@@ -236,7 +196,7 @@ def _carry_chain_order(
     if len(set(depths.values())) < 2:
         return None
 
-    return sorted(cluster, key=lambda n: (depths[n], _bit_sort_key(n, G)))
+    return sorted(cluster, key=lambda n: (depths[n], bit_sort_key(G, n)))
 
 
 def _structural_order(
@@ -253,7 +213,7 @@ def _structural_order(
     """
     return sorted(
         cluster,
-        key=lambda n: (cone_sizes.get(n, 0), _bit_sort_key(n, G)),
+        key=lambda n: (cone_sizes.get(n, 0), bit_sort_key(G, n)),
     )
 
 

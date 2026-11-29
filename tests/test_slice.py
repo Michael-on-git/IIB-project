@@ -19,10 +19,9 @@ Not covered (by design):
 """
 import pytest
 import networkx as nx
-from wordrev.graph import build_graph, net_node
+from wordrev.graph import build_graph, net_node, net_sort_key
 from wordrev.models import Gate, Module
 from wordrev.slice import (
-    _net_sort_key,
     canonical_truth_table,
     compute_functional_signatures,
     enumerate_cuts,
@@ -84,7 +83,7 @@ def test_net_sort_key_numeric_order():
     """Integer bit IDs sort numerically, not lexicographically. This is the
     regression test for using repr as a sort key."""
     nodes = [net_node(10), net_node(2), net_node(3), net_node(1)]
-    assert sorted(nodes, key=_net_sort_key) == [
+    assert sorted(nodes, key=net_sort_key) == [
         net_node(1), net_node(2), net_node(3), net_node(10),
     ]
 
@@ -93,7 +92,7 @@ def test_net_sort_key_differs_from_repr():
     """Demonstrate the bug we fixed: repr order is not numeric."""
     nodes = [net_node(10), net_node(2)]
     repr_order = sorted(nodes, key=repr)
-    numeric_order = sorted(nodes, key=_net_sort_key)
+    numeric_order = sorted(nodes, key=net_sort_key)
     assert repr_order != numeric_order  # 10 before 2 in repr
     assert numeric_order == [net_node(2), net_node(10)]
 
@@ -101,7 +100,7 @@ def test_net_sort_key_differs_from_repr():
 def test_net_sort_key_handles_string_ids():
     """String bit IDs sort after all integers, lexicographically."""
     nodes = [net_node("b"), net_node(2), net_node("a")]
-    ordered = sorted(nodes, key=_net_sort_key)
+    ordered = sorted(nodes, key=net_sort_key)
     assert ordered[0] == net_node(2)
     assert ordered[1] == net_node("a")
     assert ordered[2] == net_node("b")
