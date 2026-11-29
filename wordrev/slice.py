@@ -171,7 +171,7 @@ def enumerate_slices(
 # Slice evaluation with cycle protection
 # -----------------------------------------------------------------------------
 
-def _evaluate_net(
+def evaluate_net(
     G: nx.MultiDiGraph,
     net: Node,
     values: dict[Node, int],
@@ -208,7 +208,7 @@ def _evaluate_net(
         raise ValueError(f"net {net!r} has no driver and is not in cut")
 
     input_vals: dict[str, int] = {
-        attrs["pin"]: _evaluate_net(G, pred, values, visited)
+        attrs["pin"]: evaluate_net(G, pred, values, visited)
         for pred, attrs in in_edges(G, gate, roles=("input",))
         if is_net(pred)
     }
@@ -253,7 +253,7 @@ def simulate_slice(
         values = dict(constants)
         for i, var in enumerate(variables):
             values[var] = (assignment >> i) & 1
-        if _evaluate_net(G, net, values):
+        if evaluate_net(G, net, values):
             tt |= 1 << assignment
     return tt, variables
 

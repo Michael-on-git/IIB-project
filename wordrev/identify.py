@@ -48,7 +48,7 @@ import networkx as nx
 from .aggregate import Word
 from .graph import Node, in_edges, is_net, bit_sort_key, driver_gate
 from .library import Component, candidates_for_width
-from .slice import Slice, _evaluate_net
+from .slice import Slice, evaluate_net
 
 log = logging.getLogger(__name__)
 
@@ -183,7 +183,7 @@ def _build_recovered_tt(
             values[net] = (a >> i) & 1
         out = 0
         for i, bit in enumerate(word_bits):
-            if _evaluate_net(G, bit, values):
+            if evaluate_net(G, bit, values):
                 out |= 1 << i
         tt[a] = out
     return tt
