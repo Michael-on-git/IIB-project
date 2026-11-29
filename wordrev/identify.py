@@ -1,25 +1,24 @@
-# wordrev/identify.py
 """
 Function identification: match a recovered Word against a library of
 known word-level operations.
 
 Algorithm:
-    1. Boundary. Compute the backward cone of the Word's bits and stop
+1. Boundary. Compute the backward cone of the Word's bits and stop
        at primary inputs and constants. The resulting "free variables"
        and "constants" define the fragment's external interface.
-    2. Grouping. Group free variables by their base_name and vector_index,
+2. Grouping. Group free variables by their base_name and vector_index,
        so a[0..3] is one group, b[0..3] is another, and anonymous single
        bits form singleton groups. Group widths must match the library
        component's port widths for an alignment to be tried.
-    3. Truth table. Enumerate all 2^k free-variable assignments, simulate
+3. Truth table. Enumerate all 2^k free-variable assignments, simulate
        the fragment, and record the Word's output for each assignment.
-    4. Match. For each library component with the right output width and
+4. Match. For each library component with the right output width and
        total input bits, try all valid group→port alignments. A component
        matches an alignment iff its truth table equals the recovered one.
-    5. Deduplication. Symmetric/commutative port permutations (e.g. a=X, b=Y
+5. Deduplication. Symmetric/commutative port permutations (e.g. a=X, b=Y
        vs. a=Y, b=X on an adder) are canonicalized so each distinct physical
        operation yields exactly one Match.
-    
+
     Returns a list of Matches (possibly empty) — canonicalized so that
     commutative port permutations of the same component yield a single
     Match. Functionally equivalent components in the library (e.g. a 1-bit
@@ -27,29 +26,29 @@ Algorithm:
     chooses which to report based on domain knowledge or priority order.
 
 Limitations:
-    - Enumerates 2^k truth tables, k = free-variable count. Practical up
+- Enumerates 2^k truth tables, k = free-variable count. Practical up
       to k ≈ 12. Larger fragments return no match — this is deliberate.
-    - Does not reason about side inputs from gate sharing. Designs where
+- Does not reason about side inputs from gate sharing. Designs where
       synthesis has merged logic across the fragment and outside it will
       produce truth tables that do not match any library component. This
       is exactly the case the paper's QBF extension handles; it is out of
       scope for this mockup.
-    - Sequential operations are out of scope. Fragments containing DFFs
+- Sequential operations are out of scope. Fragments containing DFFs
       raise during simulation and produce no match.
 """
 from __future__ import annotations
 
-import logging
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Iterable, Callable
+import logging
+from typing import Callable, Iterator
 
 import networkx as nx
 
 from .aggregate import Word, _bit_sort_key
-from .graph import Node
+from .graph import Node, in_edges, is_net
 from .library import Component, candidates_for_width
-from .slice import _driver_gate, _evaluate_net, Slice
+from .slice import Slice, _driver_gate, _evaluate_net
 
 log = logging.getLogger(__name__)
 
@@ -123,8 +122,8 @@ def _find_fragment(
         interior.add(gate)
         if max_gates is not None and len(interior) > max_gates:
             return None
-        for pred in G.predecessors(gate):
-            if pred[0] == "net":
+        for pred, _ in in_edges(G, gate, roles=("input",)):
+            if is_net(pred):
                 frontier.append(pred)
 
     free_vars: list[Node] = []
@@ -137,7 +136,11 @@ def _find_fragment(
             free_vars.append(net)
     free_vars.sort(key=lambda n: _bit_sort_key(n, G))
 
-    return _Fragment(free_vars=free_vars, constants=constants, interior_gates=interior)
+    return _Fragment(
+        free_vars=free_vars,
+        constants=constants,
+        interior_gates=interior,
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -145,7 +148,8 @@ def _find_fragment(
 # -----------------------------------------------------------------------------
 
 def _group_free_vars(
-    G: nx.MultiDiGraph, free_vars: list[Node]
+    G: nx.MultiDiGraph,
+    free_vars: list[Node],
 ) -> list[tuple[str, list[Node]]]:
     """Group free variables by base_name; singleton groups for anonymous nets."""
     groups: dict[str, list[Node]] = defaultdict(list)
@@ -153,7 +157,7 @@ def _group_free_vars(
         base = G.nodes[net].get("base_name") or f"__single_{net[1]}"
         groups[base].append(net)
 
-    out = []
+    out: list[tuple[str, list[Node]]] = []
     for name in sorted(groups):
         bits = sorted(groups[name], key=lambda n: _bit_sort_key(n, G))
         out.append((name, bits))
@@ -192,8 +196,8 @@ def _build_recovered_tt(
 def _alignments(
     component: Component,
     groups: list[tuple[str, list[Node]]],
-    free_vars: list[Node],
-) -> Iterable[dict[str, list[Node]]]:
+    free_vars: list[Node] | None = None,
+) -> Iterator[dict[str, list[Node]]]:
     """Yield all bijections of component ports to groups with matching widths."""
     group_positions = {name: nets for name, nets in groups}
     group_widths = {name: len(nets) for name, nets in groups}
@@ -203,7 +207,7 @@ def _alignments(
         i: int,
         used: set[str],
         current: dict[str, list[Node]],
-    ):
+    ) -> Iterator[dict[str, list[Node]]]:
         if i == len(ports):
             yield dict(current)
             return
@@ -248,14 +252,10 @@ def _verify_alignment(
             return False
     return True
 
-def _node_key(n: Node) -> tuple:
-    kind, bit_id = n
-    if isinstance(bit_id, int) and not isinstance(bit_id, bool):
-        return (kind, 0, bit_id)
-    return (kind, 1, str(bit_id))
 
 def _canonical_alignment_key(
-    component: Component, alignment: dict[str, list[Node]]
+    component: Component,
+    alignment: dict[str, list[Node]],
 ) -> tuple:
     """Canonical form that collapses commutative port permutations only.
 
@@ -294,6 +294,7 @@ def _canonical_alignment_key(
 
     return (component.name, tuple(parts))
 
+
 # -----------------------------------------------------------------------------
 # Per-slice matching (WordRev §V.2)
 # -----------------------------------------------------------------------------
@@ -306,8 +307,10 @@ def _default_slice_priority(component: Component) -> tuple:
     name for determinism. Callers with different library naming pass their
     own `priority`.
     """
-    return (0 if component.name.lower().startswith("bitwise") else 1,
-            component.name)
+    return (
+        0 if component.name.lower().startswith("bitwise") else 1,
+        component.name,
+    )
 
 
 def match_slice_to_library(
@@ -362,6 +365,7 @@ def match_slice_to_library(
                 return component, aligned
     return None
 
+
 # -----------------------------------------------------------------------------
 # Public API
 # -----------------------------------------------------------------------------
@@ -389,12 +393,6 @@ def identify_word(
         log.debug(
             "identify: %r has %d free vars > %d; skipping",
             word, len(fragment.free_vars), max_external_inputs,
-        )
-        return []
-    if len(fragment.interior_gates) > max_fragment_gates:
-        log.debug(
-            "identify: %r has %d interior gates > %d; skipping",
-            word, len(fragment.interior_gates), max_fragment_gates,
         )
         return []
 

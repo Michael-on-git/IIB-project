@@ -1,4 +1,3 @@
-# wordrev/aggregate.py
 """
 Word aggregation: combine shape hashes and slice signatures into ordered
 multi-bit words.
@@ -10,17 +9,17 @@ of nets: sum[0] and sum[3] belong to the same word, but sum[3] is not
 declared vector index, not by bit ID.
 
 Pipeline:
-    1. Cluster nets by (shape_hash, functional_signature). Every signature
+1. Cluster nets by (shape_hash, functional_signature). Every signature
        that appears at least `min_width` times within a shape bucket yields
        a cluster; smaller groups are dropped.
-    2. Order bits within each cluster. Carry-chain depth is tried first
+2. Order bits within each cluster. Carry-chain depth is tried first
        (semantic for datapaths); if absent, ordering falls back to cone
        size with (base_name, vector_index) as a semantic tiebreak.
-    3. Propagate words across parallel bit-sliced gates (one BUF, NOT, or
+3. Propagate words across parallel bit-sliced gates (one BUF, NOT, or
        single-bit slice of a multi-output gate per bit). Propagated words
        are less trustworthy than clustered ones and should be independently
        verified before being treated as buses.
-    4. Resolve overlaps by preferring higher-confidence words.
+4. Resolve overlaps by preferring higher-confidence words.
 
 Confidence:
     cluster_carry      1.0    bits ordered by carry chain (semantic)
@@ -34,13 +33,14 @@ declaration.
 """
 from __future__ import annotations
 
-import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import logging
+from typing import Iterable
 
 import networkx as nx
 
-from .graph import Node
+from .graph import Node, edge_data, is_gate, is_net
 from .shape import compute_all_shape_hashes
 from .slice import compute_functional_signatures
 
@@ -76,10 +76,10 @@ def _bit_sort_key(node: Node, G: nx.MultiDiGraph) -> tuple:
     """Semantic LSB→MSB sort key.
 
     Priority:
-        1. base_name + vector_index — groups bits of the same bus and
-           orders them by declared index (the only signal available when
-           no carry chain exists, e.g. data_in[7:0] from a port).
-        2. bit_id — fallback for nets with no vector metadata.
+    1. base_name + vector_index — groups bits of the same bus and
+       orders them by declared index (the only signal available when
+       no carry chain exists, e.g. data_in[7:0] from a port).
+    2. bit_id — fallback for nets with no vector metadata.
 
     Depends on the parser populating Net.base_name and Net.vector_index
     and the graph builder copying them onto the node. If they are absent,
@@ -169,6 +169,24 @@ def _cluster_candidates(
 # Step 2: Bit ordering
 # -----------------------------------------------------------------------------
 
+def _backward_reachable(
+    G: nx.MultiDiGraph,
+    starts: Iterable[Node],
+    *,
+    cap: int = _CONE_SIZE_CAP,
+) -> set[Node]:
+    """Backward-reachable node set starting from `starts`, capped at `cap`."""
+    seen: set[Node] = set()
+    frontier = list(starts)
+    while frontier and len(seen) < cap:
+        curr = frontier.pop()
+        if curr in seen:
+            continue
+        seen.add(curr)
+        frontier.extend(G.predecessors(curr))
+    return seen
+
+
 def _cone_sizes(
     G: nx.MultiDiGraph,
     nets: list[Node],
@@ -181,18 +199,10 @@ def _cone_sizes(
     whose full cone exceeds `cap` reports `cap` but is still correctly
     ordered relative to nets with smaller cones.
     """
-    sizes: dict[Node, int] = {}
-    for net in nets:
-        seen: set[Node] = set()
-        frontier = [net]
-        while frontier and len(seen) < cap:
-            curr = frontier.pop()
-            if curr in seen:
-                continue
-            seen.add(curr)
-            frontier.extend(G.predecessors(curr))
-        sizes[net] = len(seen)
-    return sizes
+    return {
+        net: len(_backward_reachable(G, [net], cap=cap))
+        for net in nets
+    }
 
 
 def _carry_chain_order(
@@ -216,19 +226,12 @@ def _carry_chain_order(
 
     depths: dict[Node, int] = {}
     for net_a in cluster:
-        deps = 0
-        seen: set[Node] = set()
-        frontier = list(G.predecessors(net_a))
-        while frontier and len(seen) < _CONE_SIZE_CAP:
-            curr = frontier.pop()
-            if curr in seen:
-                continue
-            seen.add(curr)
-            frontier.extend(G.predecessors(curr))
-        for other in cluster:
-            if other != net_a and other in seen:
-                deps += 1
-        depths[net_a] = deps
+        seen = _backward_reachable(
+            G, G.predecessors(net_a), cap=_CONE_SIZE_CAP
+        )
+        depths[net_a] = sum(
+            1 for other in cluster if other != net_a and other in seen
+        )
 
     if len(set(depths.values())) < 2:
         return None
@@ -279,6 +282,36 @@ def order_bits(
 # Step 3: Word propagation across bit-sliced gates
 # -----------------------------------------------------------------------------
 
+def _bit_gate_options(
+    G: nx.MultiDiGraph,
+    bit: Node,
+) -> list[tuple[str, str, str, Node]]:
+    """Return (in_pin, cell_type, out_pin, out_net) tuples driven by `bit`."""
+    options: list[tuple[str, str, str, Node]] = []
+    for gate in G.successors(bit):
+        if not is_gate(gate):
+            continue
+        cell_type = str(G.nodes[gate].get("cell_type", ""))
+        in_pins = [
+            attrs["pin"]
+            for attrs in edge_data(G, bit, gate)
+            if attrs.get("role") == "input"
+        ]
+        if not in_pins:
+            continue
+        out_edges = [
+            (attrs["pin"], out_net)
+            for out_net in G.successors(gate)
+            if is_net(out_net)
+            for attrs in edge_data(G, gate, out_net)
+            if attrs.get("role") == "output"
+        ]
+        for in_pin in in_pins:
+            for out_pin, out_net in out_edges:
+                options.append((in_pin, cell_type, out_pin, out_net))
+    return options
+
+
 def propagate_words(
     G: nx.MultiDiGraph,
     words: list[Word],
@@ -309,27 +342,7 @@ def propagate_words(
             if not word.bits:
                 continue
 
-            bit_options: list[list[tuple[str, str, str, Node]]] = []
-            for bit in word.bits:
-                options: list[tuple[str, str, str, Node]] = []
-                for gate in G.successors(bit):
-                    if gate[0] != "gate":
-                        continue
-                    cell_type = str(G.nodes[gate].get("cell_type", ""))
-                    for in_attrs in G[bit][gate].values():
-                        if in_attrs.get("role") != "input":
-                            continue
-                        in_pin = in_attrs["pin"]
-                        for out_net in G.successors(gate):
-                            if out_net[0] != "net":
-                                continue
-                            for out_attrs in G[gate][out_net].values():
-                                if out_attrs.get("role") == "output":
-                                    options.append(
-                                        (in_pin, cell_type, out_attrs["pin"], out_net)
-                                    )
-                bit_options.append(options)
-
+            bit_options = [_bit_gate_options(G, bit) for bit in word.bits]
             if not all(bit_options):
                 continue
 
