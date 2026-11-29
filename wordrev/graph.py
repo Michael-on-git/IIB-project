@@ -50,6 +50,8 @@ __all__ = [
     "node_label",
     "net_sort_key",
     "bit_sort_key",
+    "driver_gate",
+    "driver_inputs",
 ]
 
 
@@ -77,6 +79,9 @@ def is_gate(node: Node) -> bool:
     """True if `node` is a gate node key."""
     return node[0] == "gate"
 
+# -----------------------------------------------------------------------------
+# Sort keys
+# -----------------------------------------------------------------------------
 def net_sort_key(node: Node) -> tuple:
     """Stable sort key from the node's bit ID alone.
 
@@ -106,6 +111,26 @@ def bit_sort_key(G: nx.MultiDiGraph, node: Node) -> tuple:
     if base is not None and idx is not None:
         return (0, base, idx)
     return (1, "", net_sort_key(node))
+
+# -----------------------------------------------------------------------------
+# Driver builder
+# -----------------------------------------------------------------------------
+def driver_gate(G: nx.MultiDiGraph, net: Node) -> Node | None:
+    """The gate that drives `net` (via output or inout pin), or None."""
+    for pred, _ in in_edges(G, net, roles=("output", "inout")):
+        if is_gate(pred):
+            return pred
+    return None
+
+
+def driver_inputs(G: nx.MultiDiGraph, net: Node) -> frozenset[Node]:
+    """Input nets of the gate driving `net`. Empty if the net has no driver."""
+    gate = driver_gate(G, net)
+    if gate is None:
+        return frozenset()
+    return frozenset(
+        pred for pred, _ in in_edges(G, gate, roles=("input",)) if is_net(pred)
+    )
 # -----------------------------------------------------------------------------
 # Graph builder
 # -----------------------------------------------------------------------------

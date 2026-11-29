@@ -36,7 +36,7 @@ import hashlib
 
 import networkx as nx
 
-from .graph import Node, in_edges, is_gate, is_net, bit_sort_key
+from .graph import Node, in_edges, is_gate, is_net, bit_sort_key, driver_gate
 
 DIGEST_SIZE = 8
 NET_LABEL = "net"
@@ -72,7 +72,7 @@ def _node_kind(G: nx.MultiDiGraph, node: Node) -> str:
 
 
 def _has_driver(G: nx.MultiDiGraph, net: Node) -> bool:
-    return any(is_gate(pred) for pred, _ in in_edges(G, net))
+    return driver_gate(G, net) is not None
 
 
 def _cone_hash(

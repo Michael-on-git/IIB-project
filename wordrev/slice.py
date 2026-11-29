@@ -36,7 +36,7 @@ from typing import Callable, Iterator
 
 import networkx as nx
 
-from .graph import Node, in_edges, is_gate, is_net, net_sort_key
+from .graph import Node, in_edges, is_net, net_sort_key, driver_gate, driver_inputs
 from .library import Component
 
 
@@ -167,31 +167,6 @@ def enumerate_slices(
         if is_net(node)
     }
 
-
-# -----------------------------------------------------------------------------
-# Graph helpers (netlist-level)
-# -----------------------------------------------------------------------------
-
-def _driver_gate(G: nx.MultiDiGraph, net: Node) -> Node | None:
-    """The gate that drives `net` (via output or inout pin), or None."""
-    for pred, _ in in_edges(G, net, roles=("output", "inout")):
-        if is_gate(pred):
-            return pred
-    return None
-
-
-def _driver_inputs(G: nx.MultiDiGraph, net: Node) -> frozenset[Node]:
-    """Input nets of the gate driving `net`. Empty if the net has no driver."""
-    gate = _driver_gate(G, net)
-    if gate is None:
-        return frozenset()
-    return frozenset(
-        pred
-        for pred, _ in in_edges(G, gate, roles=("input",))
-        if is_net(pred)
-    )
-
-
 # -----------------------------------------------------------------------------
 # Slice evaluation with cycle protection
 # -----------------------------------------------------------------------------
@@ -228,7 +203,7 @@ def _evaluate_net(
         raise ValueError(f"combinational cycle detected involving net {net!r}")
     visited.add(net)
 
-    gate = _driver_gate(G, net)
+    gate = driver_gate(G, net)
     if gate is None:
         raise ValueError(f"net {net!r} has no driver and is not in cut")
 
@@ -318,8 +293,8 @@ def _is_minimal_cut(G: nx.MultiDiGraph, cut: frozenset[Node]) -> bool:
     for member in cut:
         if G.nodes[member].get("is_constant"):
             continue
-        driver_inputs = _driver_inputs(G, member)
-        if driver_inputs and driver_inputs.issubset(cut):
+        inputs = driver_inputs(G, member)
+        if inputs and inputs.issubset(cut):
             return False
     return True
 
@@ -340,7 +315,7 @@ def enumerate_cuts(
 
     Yields nothing for primary inputs and any net whose gate has no inputs.
     """
-    initial = _driver_inputs(G, net)
+    initial = driver_inputs(G, net)
     if not initial:
         return
     if len(initial) > max_size:
@@ -361,7 +336,7 @@ def enumerate_cuts(
         for member in sorted(cut, key=net_sort_key):
             if G.nodes[member].get("is_constant"):
                 continue
-            expanded_members = _driver_inputs(G, member)
+            expanded_members = driver_inputs(G, member)
             if not expanded_members:
                 continue
 

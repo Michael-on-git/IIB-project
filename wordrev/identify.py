@@ -46,9 +46,9 @@ from typing import Callable, Iterator
 import networkx as nx
 
 from .aggregate import Word
-from .graph import Node, in_edges, is_net, bit_sort_key
+from .graph import Node, in_edges, is_net, bit_sort_key, driver_gate
 from .library import Component, candidates_for_width
-from .slice import Slice, _driver_gate, _evaluate_net
+from .slice import Slice, _evaluate_net
 
 log = logging.getLogger(__name__)
 
@@ -114,7 +114,7 @@ def _find_fragment(
             continue
         visited.add(net)
 
-        gate = _driver_gate(G, net)
+        gate = driver_gate(G, net)
         if G.nodes[net].get("is_constant") or gate is None:
             boundary.add(net)
             continue
