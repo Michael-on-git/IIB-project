@@ -36,7 +36,7 @@ from wordrev.pipeline import (
     run_pipeline,
 )
 from wordrev.shape import compute_all_shape_hashes
-from wordrev.slice import _evaluate_net, compute_functional_signatures
+from wordrev.slice import evaluate_net, compute_functional_signatures
 
 
 # -----------------------------------------------------------------------------
@@ -553,8 +553,8 @@ def test_2bit_and_hand_verified(tmp_path):
             net_node(2): a0, net_node(3): a1,
             net_node(4): b0, net_node(5): b1,
         }
-        y0 = _evaluate_net(result.graph, net_node(10), values)
-        y1 = _evaluate_net(result.graph, net_node(11), values)
+        y0 = evaluate_net(result.graph, net_node(10), values)
+        y1 = evaluate_net(result.graph, net_node(11), values)
         actual = y0 | (y1 << 1)
 
         a_val = a0 | (a1 << 1)
@@ -587,8 +587,8 @@ def test_2bit_mux_orientation_not_swapped(tmp_path):
             net_node(4): b0, net_node(5): b1,
             net_node(6): sel,
         }
-        y0 = _evaluate_net(result.graph, net_node(10), values)
-        y1 = _evaluate_net(result.graph, net_node(11), values)
+        y0 = evaluate_net(result.graph, net_node(10), values)
+        y1 = evaluate_net(result.graph, net_node(11), values)
         actual = y0 | (y1 << 1)
 
         a_val = a0 | (a1 << 1)
